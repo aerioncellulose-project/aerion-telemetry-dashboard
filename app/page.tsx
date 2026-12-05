@@ -1,31 +1,51 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Activity, Zap, Battery, Thermometer, Sun, Moon, Check } from 'lucide-react';
-import { NavPage, ModalType } from '@/lib/types';
-import { useAerionData } from '@/hooks/useAerionData';
+import { useState, useEffect, useMemo } from 'react';
+import {
+  Activity,
+  Zap,
+  Battery,
+  Cpu,
+  Sun,
+  Moon,
+  Check,
+  ShieldCheck,
+  ShieldAlert,
+} from 'lucide-react';
+import { NavPage, ModalType, ChannelKey } from '@/lib/types';
+import { useAerionData, buildCandles } from '@/hooks/useAerionData';
+import {
+  BAT_MAX_V,
+  BAT_MIN_V,
+  BAT_OVERVOLT_V,
+  CHANNELS,
+  TOTAL_COLOR,
+  getChannel,
+  getStatusMeta,
+} from '@/lib/channels';
+import { fmtNum } from '@/lib/format';
 import BackgroundOrbs from '@/components/BackgroundOrbs';
 import DoodleBackground from '@/components/DoodleBackground';
 import Navbar from '@/components/Navbar';
 import StatCard from '@/components/StatCard';
 import RollingOdometer from '@/components/RollingOdometer';
 import CandlestickChart from '@/components/CandlestickChart';
+import MultiSeriesChart from '@/components/MultiSeriesChart';
 import DetailModal from '@/components/DetailModal';
 
 // ============================================================================
-//  AERION Command Center - Main Dashboard Page
-//  Fully integrated with live Supabase telemetry, Light/Dark theme switch,
-//  and thematic doodle backgrounds.
+//  AERION Command Center - Main Dashboard Page (Stage 2: Dashboard & Energy)
 // ============================================================================
 
 export default function DashboardPage() {
   const [activePage, setActivePage] = useState<NavPage>('dashboard');
   const [modalType, setModalType] = useState<ModalType>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [energyChannel, setEnergyChannel] = useState<'all' | ChannelKey>('all');
 
-  // Load theme preference on mount
   useEffect(() => {
-    const savedTheme = (localStorage.getItem('aerion-theme') as 'dark' | 'light') || 'dark';
+    const savedTheme =
+      (localStorage.getItem('aerion-theme') as 'dark' | 'light') || 'dark';
     setTheme(savedTheme);
     if (savedTheme === 'light') {
       document.documentElement.classList.add('light');
@@ -49,32 +69,35 @@ export default function DashboardPage() {
   };
 
   const {
-    candles,
-    liveCandle,
+    latestData,
+    history,
+    connectionStatus,
+    lastPacketAt,
+    now,
+    isStale,
+    stats,
     isShifting,
     shiftProgress,
-    connectionStatus,
-    powerStats,
-    currentValues,
-    history,
   } = useAerionData();
 
   const openModal = (type: ModalType) => setModalType(type);
   const closeModal = () => setModalType(null);
 
-  // Page titles
   const pageConfig: Record<NavPage, { title: string; subtitle: string }> = {
     dashboard: {
       title: 'Dashboard Overview',
-      subtitle: 'Real-time monitoring of atmospheric energy harvesting',
+      subtitle:
+        'Real-time monitoring of multi-source energy harvesting (Solar · TEC · ION Bridge)',
     },
     energy: {
       title: 'Energy Analytics',
-      subtitle: 'Voltage, current, power, and accumulated energy metrics',
+      subtitle:
+        'Combined and per-channel voltage, current, power, and energy matrix',
     },
-    environment: {
-      title: 'Environment Monitor',
-      subtitle: 'Temperature and humidity sensor readings from DHT22',
+    sources: {
+      title: 'Multi-Source & Bus Diagnostics',
+      subtitle:
+        'Individual harvesting stage telemetry, energy share, and protection alerts',
     },
     settings: {
       title: 'System Settings',
@@ -88,6 +111,102 @@ export default function DashboardPage() {
 
   const current = pageConfig[activePage];
 
+  const batV = latestData?.bat_voltage_v ?? null;
+  const isOvervolt = batV != null && batV > BAT_OVERVOLT_V;
+  const batPercent =
+    batV != null
+      ? Math.max(0, Math.min(100, ((batV - BAT_MIN_V) / (BAT_MAX_V - BAT_MIN_V)) * 100))
+      : 0;
+
+  const onlineChannelsCount = latestData
+    ? [latestData.solar_online, latestData.tec_online, latestData.ion_online].filter(
+        Boolean
+      ).length
+    : 0;
+
+  const statusMeta = getStatusMeta(latestData?.status);
+
+  const dashboardSeries = useMemo(
+    () => [
+      {
+        key: 'total',
+        label: 'Total Power',
+        color: TOTAL_COLOR,
+        values: history.map((r) => r.total_power_mw),
+      },
+      {
+        key: 'solar',
+        label: 'Solar',
+        color: CHANNELS[0].color,
+        values: history.map((r) => (r.solar_online ? r.solar_mw : null)),
+      },
+      {
+        key: 'tec',
+        label: 'TEC',
+        color: CHANNELS[1].color,
+        values: history.map((r) => (r.tec_online ? r.tec_mw : null)),
+      },
+      {
+        key: 'ion',
+        label: 'ION Bridge',
+        color: CHANNELS[2].color,
+        values: history.map((r) => (r.ion_online ? r.ion_mw : null)),
+      },
+    ],
+    [history]
+  );
+
+  const energyCandles = useMemo(() => {
+    const vals = history.map((r) => {
+      if (energyChannel === 'all') return r.total_power_mw;
+      const ch = getChannel(r, energyChannel);
+      return ch.online ? ch.mw : null;
+    });
+    return buildCandles(vals);
+  }, [history, energyChannel]);
+
+  const energyChartTitle =
+    energyChannel === 'all'
+      ? 'Total Power (mW)'
+      : `${CHANNELS.find((c) => c.key === energyChannel)?.label ?? ''} Power (mW)`;
+
+  const energyMetrics = useMemo(() => {
+    if (energyChannel === 'all') {
+      const onlineCurrents = CHANNELS.map((c) => getChannel(latestData, c.key))
+        .filter((ch) => ch.online && ch.ma != null && Number.isFinite(ch.ma))
+        .map((ch) => ch.ma as number);
+      const totalCurrentMa =
+        onlineCurrents.length > 0
+          ? onlineCurrents.reduce((a, b) => a + b, 0)
+          : null;
+
+      return {
+        energy: fmtNum(latestData?.total_energy_mwh, 2),
+        energyTag: 'Combined',
+        power: fmtNum(latestData?.total_power_mw, 2),
+        powerTag: 'Instantaneous',
+        voltage: fmtNum(latestData?.bat_voltage_v, 3),
+        voltageTag: 'REL BAT+',
+        current: fmtNum(totalCurrentMa, 2),
+        currentTag: 'COMBINED',
+      };
+    }
+
+    const meta = CHANNELS.find((c) => c.key === energyChannel)!;
+    const ch = getChannel(latestData, energyChannel);
+    const channelTag = ch.online ? meta.addr : `${meta.addr} · OFFLINE`;
+    return {
+      energy: fmtNum(ch.mwh, 2, ch.online),
+      energyTag: channelTag,
+      power: fmtNum(ch.mw, 2, ch.online),
+      powerTag: channelTag,
+      voltage: fmtNum(ch.v, 3, ch.online),
+      voltageTag: channelTag,
+      current: fmtNum(ch.ma, 2, ch.online),
+      currentTag: channelTag,
+    };
+  }, [energyChannel, latestData]);
+
   return (
     <>
       <BackgroundOrbs />
@@ -95,260 +214,366 @@ export default function DashboardPage() {
       <Navbar
         activePage={activePage}
         onPageChange={setActivePage}
+        uptimeMs={latestData?.uptime_ms ?? null}
+        lastPacketAt={lastPacketAt}
+        isStale={isStale}
+        now={now}
       />
 
-      {/* Main Content Area - Full width with balanced padding */}
       <main className="pt-20 md:pt-20 pb-24 md:pb-6 px-6 md:px-8 lg:px-12 flex flex-col gap-6 min-h-screen w-full relative z-10">
-        {/* Page Header */}
         <header className="flex justify-between items-center mb-1">
           <div>
             <h2 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight transition-colors">
               {current.title}
             </h2>
-            <p className="text-xs font-mono text-slate-600 dark:text-gray-400 font-semibold mt-0.5">{current.subtitle}</p>
+            <p className="text-xs font-mono text-slate-600 dark:text-gray-400 font-semibold mt-0.5">
+              {current.subtitle}
+            </p>
           </div>
         </header>
 
-        {/* ============================================
-            DASHBOARD VIEW
-            ============================================ */}
+        {/* DASHBOARD VIEW */}
         {activePage === 'dashboard' && (
           <>
-            {/* Stats Grid - 4 columns on desktop */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              {/* Total Energy */}
               <StatCard
                 icon={<Activity size={18} />}
                 label="Total Energy"
                 tag="Total"
-                value={currentValues.totalEnergy.toFixed(2)}
+                value={fmtNum(latestData?.total_energy_mwh, 2)}
                 unit="mWh"
                 accentColor="emerald"
-                valueClassName="text-emerald-700 dark:text-emerald-400 text-glow"
+                valueClassName="text-emerald-700 dark:text-emerald-400 text-glow tabular-nums"
                 onClick={() => openModal('energy')}
               />
 
-              {/* Live Power */}
               <StatCard
                 icon={<Zap size={18} />}
                 label="Harvesting Power"
                 tag="Live"
-                value={currentValues.livePower.toFixed(2)}
+                value={fmtNum(latestData?.total_power_mw, 2)}
                 unit="mW"
                 accentColor="sky"
+                valueClassName="text-slate-900 dark:text-white tabular-nums"
                 onClick={() => openModal('power')}
               />
 
-              {/* Battery Voltage */}
               <StatCard
                 icon={<Battery size={18} />}
                 label="Battery Voltage"
-                tag="Li-Ion"
-                value={currentValues.battVoltage.toFixed(2)}
-                unit="V"
-                accentColor="amber"
+                tag="Li-Ion 1S"
+                value=""
+                unit=""
+                accentColor={isOvervolt ? 'red' : 'amber'}
                 onClick={() => openModal('battery')}
               >
-                <h3 className="text-3xl font-bold text-slate-900 dark:text-white font-mono tracking-tight flex items-center mb-2">
-                  <RollingOdometer value={currentValues.battVoltage.toFixed(2)} />
-                  <span className="text-sm text-slate-600 dark:text-gray-400 font-display font-normal unit-text">
-                    V
-                  </span>
-                </h3>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <h3
+                    className={`text-3xl font-bold font-mono tracking-tight flex items-center tabular-nums ${
+                      isOvervolt
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
+                    <RollingOdometer value={batV != null ? batV.toFixed(2) : '--.--'} />
+                    <span className="text-sm text-slate-600 dark:text-gray-400 font-display font-normal unit-text">
+                      V
+                    </span>
+                  </h3>
+                  {batV == null && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30">
+                      NO-BAT
+                    </span>
+                  )}
+                  {isOvervolt && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-red-500/15 text-red-700 dark:text-red-400 border border-red-500/30">
+                      OVERVOLT!
+                    </span>
+                  )}
+                </div>
                 <div className="w-full h-1.5 bg-slate-200 dark:bg-gray-800/50 rounded-full overflow-hidden">
                   <div
-                    className="progress-bar h-full bg-gradient-to-r from-amber-500 to-emerald-400 rounded-full"
-                    style={{ width: `${currentValues.battPercent}%` }}
+                    className={`progress-bar h-full rounded-full ${
+                      isOvervolt
+                        ? 'bg-red-500'
+                        : 'bg-gradient-to-r from-amber-500 to-emerald-400'
+                    }`}
+                    style={{ width: `${batPercent}%` }}
                   />
                 </div>
               </StatCard>
 
-              {/* Environment - Temp & Humidity */}
               <StatCard
-                icon={<Thermometer size={18} />}
-                label=""
-                tag="Sensors"
+                icon={<Cpu size={18} />}
+                label="Active Sources"
+                tag="I2C Channels"
                 value=""
                 unit=""
-                accentColor="orange"
-                onClick={() => openModal('env')}
+                accentColor="emerald"
+                onClick={() => openModal('sources')}
               >
-                <div className="flex justify-between items-center">
-                  <div>
-                    <p className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold mb-1">
-                      Temp
-                    </p>
-                    <h3 className="text-xl font-bold text-orange-700 dark:text-orange-400 font-mono flex items-center">
-                      <RollingOdometer value={currentValues.liveTemp.toFixed(1)} />
-                      <span className="unit-text text-xs">°C</span>
-                    </h3>
-                  </div>
-                  <div className="h-8 w-px bg-slate-300 dark:bg-gray-700" />
-                  <div>
-                    <p className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold mb-1">
-                      Hum
-                    </p>
-                    <h3 className="text-xl font-bold text-sky-700 dark:text-sky-400 font-mono flex items-center">
-                      <RollingOdometer value={currentValues.liveHum.toFixed(1)} />
-                      <span className="unit-text text-xs">%</span>
-                    </h3>
-                  </div>
+                <div className="flex items-baseline gap-2 mb-2.5">
+                  <span className="text-2xl font-bold font-mono text-slate-900 dark:text-white tabular-nums">
+                    {onlineChannelsCount} / 3
+                  </span>
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-emerald-700 dark:text-emerald-400 font-bold">
+                    ONLINE
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 mb-2.5">
+                  {CHANNELS.map((ch) => {
+                    const reading = getChannel(latestData, ch.key);
+                    return (
+                      <span
+                        key={ch.key}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                          reading.online
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-slate-200/80 dark:bg-white/5 border-slate-300 dark:border-white/10 text-slate-500 dark:text-gray-500'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            reading.online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-gray-600'
+                          }`}
+                        />
+                        {ch.short} {ch.addr}
+                      </span>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold">
+                  {statusMeta.tone === 'emerald' ? (
+                    <ShieldCheck
+                      size={13}
+                      className="text-emerald-700 dark:text-emerald-400 shrink-0"
+                    />
+                  ) : (
+                    <ShieldAlert
+                      size={13}
+                      className={
+                        statusMeta.tone === 'red'
+                          ? 'text-red-600 dark:text-red-400 shrink-0'
+                          : 'text-amber-700 dark:text-amber-400 shrink-0'
+                      }
+                    />
+                  )}
+                  <span
+                    className={
+                      statusMeta.tone === 'emerald'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : statusMeta.tone === 'red'
+                        ? 'text-red-600 dark:text-red-400'
+                        : statusMeta.tone === 'amber'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-slate-600 dark:text-gray-400'
+                    }
+                  >
+                    {statusMeta.label}
+                  </span>
                 </div>
               </StatCard>
             </div>
 
-            {/* Candlestick Chart */}
-            <CandlestickChart
-              candles={candles}
-              liveCandle={liveCandle}
-              isShifting={isShifting}
-              shiftProgress={shiftProgress}
+            <MultiSeriesChart
+              title="Energy Flow Monitor (mW)"
+              series={dashboardSeries}
+              unit="mW"
               onClick={() => openModal('chart')}
             />
           </>
         )}
 
-        {/* ============================================
-            ENERGY VIEW
-            ============================================ */}
+        {/* ENERGY VIEW */}
         {activePage === 'energy' && (
           <>
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'all', label: 'All Combined' },
+                  { id: 'solar', label: 'Solar (0x40)' },
+                  { id: 'tec', label: 'TEC (0x41)' },
+                  { id: 'ion', label: 'ION Bridge (0x44)' },
+                ] as const
+              ).map((item) => {
+                const isActive = energyChannel === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setEnergyChannel(item.id)}
+                    className={`px-4 py-2 rounded-xl text-xs font-mono font-bold transition-all duration-200 border ${
+                      isActive
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 shadow-sm'
+                        : 'bg-white/60 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
               <StatCard
                 icon={<Activity size={18} />}
-                label="Total Energy"
-                tag="Accumulated"
-                value={currentValues.totalEnergy.toFixed(2)}
+                label="Accumulated Energy"
+                tag={energyMetrics.energyTag}
+                value={energyMetrics.energy}
                 unit="mWh"
                 accentColor="emerald"
-                valueClassName="text-emerald-700 dark:text-emerald-400 text-glow"
+                valueClassName="text-emerald-700 dark:text-emerald-400 text-glow tabular-nums"
                 onClick={() => openModal('energy')}
               />
               <StatCard
                 icon={<Zap size={18} />}
                 label="Live Power"
-                tag="Instantaneous"
-                value={currentValues.livePower.toFixed(2)}
+                tag={energyMetrics.powerTag}
+                value={energyMetrics.power}
                 unit="mW"
                 accentColor="sky"
+                valueClassName="text-slate-900 dark:text-white tabular-nums"
                 onClick={() => openModal('power')}
               />
               <StatCard
                 icon={<Battery size={18} />}
                 label="Bus Voltage"
-                tag="INA219"
-                value={currentValues.battVoltage.toFixed(3)}
+                tag={energyMetrics.voltageTag}
+                value={energyMetrics.voltage}
                 unit="V"
                 accentColor="amber"
+                valueClassName="text-slate-900 dark:text-white tabular-nums"
                 onClick={() => openModal('battery')}
               />
               <StatCard
                 icon={<Activity size={18} />}
                 label="Bus Current"
-                tag="INA219"
-                value={currentValues.liveCurrent.toFixed(2)}
+                tag={energyMetrics.currentTag}
+                value={energyMetrics.current}
                 unit="mA"
                 accentColor="sky"
+                valueClassName="text-slate-900 dark:text-white tabular-nums"
                 onClick={() => openModal('power')}
               />
             </div>
 
             <CandlestickChart
-              candles={candles}
-              liveCandle={liveCandle}
+              candles={energyCandles.candles}
+              liveCandle={energyCandles.liveCandle}
               isShifting={isShifting}
               shiftProgress={shiftProgress}
+              title={energyChartTitle}
               onClick={() => openModal('chart')}
             />
-          </>
-        )}
-
-        {/* ============================================
-            ENVIRONMENT VIEW
-            ============================================ */}
-        {activePage === 'environment' && (
-          <>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div
-                className="glass glass-interactive rounded-3xl p-8"
-                onClick={() => openModal('env')}
-              >
-                <div className="flex items-center gap-3 mb-6">
-                  <div className="w-12 h-12 rounded-full border border-orange-500/30 bg-orange-500/10 flex items-center justify-center text-orange-700 dark:text-orange-400">
-                    <Thermometer size={24} />
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold">
-                      Ambient Temperature
-                    </p>
-                    <p className="text-xs text-slate-600 dark:text-gray-400 font-semibold">DHT22 Sensor</p>
-                  </div>
-                </div>
-                <h3 className="text-5xl font-bold text-orange-700 dark:text-orange-400 font-mono tracking-tight flex items-center">
-                  <RollingOdometer value={currentValues.liveTemp.toFixed(1)} className="text-5xl" />
-                  <span className="text-xl text-slate-600 dark:text-gray-400 font-display font-normal unit-text">
-                    °C
-                  </span>
-                </h3>
-              </div>
-
-              <div
-                className="glass glass-interactive rounded-3xl p-8"
-                onClick={() => openModal('env')}
-              >
-                <div className="flex items-center gap-3 mb-6">
-                  <div className="w-12 h-12 rounded-full border border-sky-500/30 bg-sky-500/10 flex items-center justify-center text-sky-700 dark:text-sky-400">
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="24"
-                      height="24"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05z" />
-                      <path d="M12.56 6.6A10.97 10.97 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97" />
-                    </svg>
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold">
-                      Relative Humidity
-                    </p>
-                    <p className="text-xs text-slate-600 dark:text-gray-400 font-semibold">DHT22 Sensor</p>
-                  </div>
-                </div>
-                <h3 className="text-5xl font-bold text-sky-700 dark:text-sky-400 font-mono tracking-tight flex items-center">
-                  <RollingOdometer value={currentValues.liveHum.toFixed(1)} className="text-5xl" />
-                  <span className="text-xl text-slate-600 dark:text-gray-400 font-display font-normal unit-text">
-                    %RH
-                  </span>
-                </h3>
-              </div>
-            </div>
 
             <div className="glass rounded-3xl p-6">
-              <h3 className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold mb-3">
-                Environmental Correlation
-              </h3>
-              <p className="text-sm text-slate-700 dark:text-gray-300 leading-relaxed font-normal">
-                High humidity levels directly correlate with increased ionic migration in the
-                cellulose matrix, resulting in higher voltage output from the AERION harvesting
-                cell. The DHT22 sensor provides ±0.5°C temperature accuracy and ±2-5% humidity
-                readings, enabling precise environmental monitoring for energy optimization.
-              </p>
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <h3 className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold">
+                    Multi-Channel Telemetry Matrix
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-gray-400 mt-1">
+                    Hardware channel readout across Solar (0x40), TEC (0x41), and ION (0x44)
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left font-mono text-xs tabular-nums border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-white/10 text-[10px] uppercase tracking-wider text-slate-600 dark:text-gray-400">
+                      <th className="py-3 pr-4 font-bold">CHANNEL</th>
+                      <th className="py-3 px-4 font-bold">I2C ADDR</th>
+                      <th className="py-3 px-4 font-bold">STATUS</th>
+                      <th className="py-3 px-4 font-bold text-right">VOLTAGE (V)</th>
+                      <th className="py-3 px-4 font-bold text-right">CURRENT (mA)</th>
+                      <th className="py-3 px-4 font-bold text-right">POWER (mW)</th>
+                      <th className="py-3 pl-4 font-bold text-right">ENERGY (mWh)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {CHANNELS.map((ch) => {
+                      const r = getChannel(latestData, ch.key);
+                      const isSelected = energyChannel === ch.key;
+                      return (
+                        <tr
+                          key={ch.key}
+                          className={`border-b border-slate-200/70 dark:border-white/5 transition-colors ${
+                            isSelected
+                              ? 'bg-emerald-500/10'
+                              : 'hover:bg-slate-100/70 dark:hover:bg-white/5'
+                          }`}
+                        >
+                          <td className="py-3 pr-4 font-bold text-slate-900 dark:text-white">
+                            <span className="inline-flex items-center gap-2">
+                              <span
+                                className="w-2 h-2 rounded-full"
+                                style={{ backgroundColor: ch.color }}
+                              />
+                              {ch.short}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-slate-600 dark:text-gray-400">
+                            {ch.addr}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                r.online
+                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
+                                  : 'bg-slate-200 dark:bg-white/10 border-slate-300 dark:border-white/10 text-slate-600 dark:text-gray-400'
+                              }`}
+                            >
+                              {r.online ? 'ONLINE' : 'OFFLINE'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right text-slate-900 dark:text-white">
+                            {fmtNum(r.v, 2, r.online)}
+                          </td>
+                          <td className="py-3 px-4 text-right text-slate-900 dark:text-white">
+                            {fmtNum(r.ma, 2, r.online)}
+                          </td>
+                          <td className="py-3 px-4 text-right text-slate-900 dark:text-white">
+                            {fmtNum(r.mw, 2, r.online)}
+                          </td>
+                          <td className="py-3 pl-4 text-right text-slate-900 dark:text-white">
+                            {fmtNum(r.mwh, 2, r.online)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-100/70 dark:bg-white/5 font-bold text-slate-900 dark:text-white">
+                      <td className="py-3 pr-4" colSpan={5}>
+                        TOTAL COMBINED HARVEST
+                      </td>
+                      <td className="py-3 px-4 text-right text-emerald-700 dark:text-emerald-400">
+                        {fmtNum(latestData?.total_power_mw, 2)} mW
+                      </td>
+                      <td className="py-3 pl-4 text-right text-emerald-700 dark:text-emerald-400">
+                        {fmtNum(latestData?.total_energy_mwh, 2)} mWh
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
             </div>
           </>
         )}
 
-        {/* ============================================
-            SETTINGS VIEW (Includes Light Mode Interface)
-            ============================================ */}
+        {/* SOURCES VIEW (Completed in Stage 3) */}
+        {activePage === 'sources' && (
+          <div className="glass rounded-3xl p-6 text-sm font-mono text-slate-600 dark:text-gray-400">
+            Multi-source diagnostics panel loading...
+          </div>
+        )}
+
+        {/* SETTINGS VIEW */}
         {activePage === 'settings' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Theme & Appearance */}
             <div className="glass rounded-3xl p-6">
               <div className="flex items-center gap-2 mb-3">
                 <Sun className="text-amber-500" size={20} />
@@ -362,18 +587,14 @@ export default function DashboardPage() {
               </p>
 
               <div className="grid grid-cols-2 gap-4">
-                {/* Dark Mode Button */}
                 <button
                   type="button"
                   onClick={() => toggleTheme('dark')}
-                  className={`
-                    relative rounded-2xl p-4 border text-left transition-all duration-300 flex flex-col justify-between
-                    ${
-                      theme === 'dark'
-                        ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
-                        : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 hover:border-slate-400'
-                    }
-                  `}
+                  className={`relative rounded-2xl p-4 border text-left transition-all duration-300 flex flex-col justify-between ${
+                    theme === 'dark'
+                      ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
+                      : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 hover:border-slate-400'
+                  }`}
                 >
                   <div className="flex items-center justify-between mb-3">
                     <div className="w-9 h-9 rounded-xl bg-slate-900 border border-white/10 flex items-center justify-center text-emerald-400">
@@ -393,18 +614,14 @@ export default function DashboardPage() {
                   </div>
                 </button>
 
-                {/* Light Mode Button */}
                 <button
                   type="button"
                   onClick={() => toggleTheme('light')}
-                  className={`
-                    relative rounded-2xl p-4 border text-left transition-all duration-300 flex flex-col justify-between
-                    ${
-                      theme === 'light'
-                        ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
-                        : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 hover:border-slate-400'
-                    }
-                  `}
+                  className={`relative rounded-2xl p-4 border text-left transition-all duration-300 flex flex-col justify-between ${
+                    theme === 'light'
+                      ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
+                      : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 hover:border-slate-400'
+                  }`}
                 >
                   <div className="flex items-center justify-between mb-3">
                     <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-500">
@@ -426,170 +643,39 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            {/* Connection Settings */}
             <div className="glass rounded-3xl p-6">
               <h3 className="text-base font-bold text-slate-900 dark:text-white mb-4">
                 Connection Settings
               </h3>
-              <div className="space-y-4">
-                <div>
-                  <label className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold block mb-1.5">
-                    Supabase Realtime Stream
-                  </label>
-                  <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-3 border border-slate-200 dark:border-white/5 text-sm font-mono text-slate-800 dark:text-gray-300">
-                    Active WebSocket Subscription
-                  </div>
-                </div>
-                <div>
-                  <label className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold block mb-1.5">
-                    Data Stream Mode
-                  </label>
-                  <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-3 border border-slate-200 dark:border-white/5 text-sm font-mono text-slate-800 dark:text-gray-300">
-                    Live Telemetry Ingestion (Pure Database Rows)
-                  </div>
-                </div>
-                <div>
-                  <label className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold block mb-1.5">
-                    Connection Status
-                  </label>
-                  <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-3 border border-slate-200 dark:border-white/5 text-sm font-mono">
-                    <span
-                      className={
-                        connectionStatus === 'connected'
-                          ? 'text-emerald-700 dark:text-emerald-400 font-bold'
-                          : 'text-red-500 font-bold'
-                      }
-                    >
-                      {connectionStatus.toUpperCase()}
-                    </span>
-                  </div>
-                </div>
+              <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-3 border border-slate-200 dark:border-white/5 text-sm font-mono">
+                <span
+                  className={
+                    connectionStatus === 'connected'
+                      ? 'text-emerald-700 dark:text-emerald-400 font-bold'
+                      : 'text-red-500 font-bold'
+                  }
+                >
+                  {connectionStatus.toUpperCase()}
+                </span>
               </div>
             </div>
           </div>
         )}
 
-        {/* ============================================
-            INFORMATION VIEW
-            ============================================ */}
+        {/* INFORMATION VIEW (Completed in Stage 3) */}
         {activePage === 'information' && (
-          <div className="space-y-6">
-            <div className="glass rounded-3xl p-6">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-3">
-                About AERION
-              </h3>
-              <p className="text-sm text-slate-700 dark:text-gray-300 leading-relaxed mb-5">
-                <span className="text-emerald-700 dark:text-emerald-400 font-bold">AERION</span>{' '}
-                (Atmospheric Energy Recovery through Ionic-Engineered Cellulose) is an IoT-based
-                atmospheric energy harvesting system. It converts ambient moisture gradients into
-                electrical energy using cellulose substrates infused with KCl (Potassium Chloride)
-                salt.
-              </p>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl p-4 border border-slate-200 dark:border-white/5 text-center">
-                  <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 mb-1 font-bold">
-                    Platform
-                  </p>
-                  <p className="text-sm font-mono text-slate-900 dark:text-white font-bold">ESP32</p>
-                </div>
-                <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl p-4 border border-slate-200 dark:border-white/5 text-center">
-                  <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 mb-1 font-bold">
-                    Firmware
-                  </p>
-                  <p className="text-sm font-mono text-slate-900 dark:text-white font-bold">Rev 2.1</p>
-                </div>
-                <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl p-4 border border-slate-200 dark:border-white/5 text-center">
-                  <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 mb-1 font-bold">
-                    Device
-                  </p>
-                  <p className="text-sm font-mono text-slate-900 dark:text-white font-bold">
-                    ESP32_AERION_01
-                  </p>
-                </div>
-                <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl p-4 border border-slate-200 dark:border-white/5 text-center">
-                  <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 mb-1 font-bold">
-                    Protocol
-                  </p>
-                  <p className="text-sm font-mono text-slate-900 dark:text-white font-bold">
-                    HTTPS REST / Supabase
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="glass rounded-3xl p-6">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-4">
-                Sensor Configuration
-              </h3>
-              <div className="space-y-3">
-                <div className="flex justify-between items-center py-2 border-b border-slate-200 dark:border-white/5">
-                  <span className="text-sm text-slate-700 dark:text-gray-300">
-                    Temperature & Humidity Sensor
-                  </span>
-                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium">
-                    DHT22 (Pin 4)
-                  </span>
-                </div>
-                <div className="flex justify-between items-center py-2 border-b border-slate-200 dark:border-white/5">
-                  <span className="text-sm text-slate-700 dark:text-gray-300">Power Sensor</span>
-                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium">
-                    INA219 (I2C 0x40)
-                  </span>
-                </div>
-                <div className="flex justify-between items-center py-2 border-b border-slate-200 dark:border-white/5">
-                  <span className="text-sm text-slate-700 dark:text-gray-300">Current Deadband</span>
-                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium">
-                    ±0.5 mA
-                  </span>
-                </div>
-                <div className="flex justify-between items-center py-2 border-b border-slate-200 dark:border-white/5">
-                  <span className="text-sm text-slate-700 dark:text-gray-300">
-                    Full Voltage Threshold
-                  </span>
-                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium">
-                    4.20 V
-                  </span>
-                </div>
-                <div className="flex justify-between items-center py-2">
-                  <span className="text-sm text-slate-700 dark:text-gray-300">
-                    Sensor Read Interval
-                  </span>
-                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium">
-                    3000 ms
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="glass rounded-3xl p-6">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-4">
-                Supabase Schema Reference
-              </h3>
-              <pre className="bg-[#0f172a] text-emerald-400 rounded-xl p-4 text-xs font-mono overflow-x-auto shadow-md">
-{`CREATE TABLE telemetry (
-  id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
-  created_at TIMESTAMPTZ DEFAULT now(),
-  temperature FLOAT,
-  humidity FLOAT,
-  voltage FLOAT,
-  current FLOAT,
-  power FLOAT,
-  total_energy FLOAT,
-  status TEXT
-);`}
-              </pre>
-            </div>
+          <div className="glass rounded-3xl p-6 text-sm font-mono text-slate-600 dark:text-gray-400">
+            System information panel loading...
           </div>
         )}
       </main>
 
-      {/* Detail Modal */}
       <DetailModal
         isOpen={modalType !== null}
         type={modalType}
         onClose={closeModal}
-        powerStats={powerStats}
-        currentValues={currentValues}
+        stats={stats}
+        latest={latestData}
         historyCount={history.length}
       />
     </>

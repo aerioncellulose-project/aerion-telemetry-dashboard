@@ -2,27 +2,29 @@
 
 import { useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X } from 'lucide-react';
-import { ModalType, TelemetryStats } from '@/lib/types';
+import { X, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { ModalType, TelemetryRow } from '@/lib/types';
+import { ChannelStatsMap } from '@/hooks/useAerionData';
+import {
+  BAT_MAX_V,
+  BAT_MIN_V,
+  BAT_OVERVOLT_V,
+  CHANNELS,
+  getChannel,
+  getStatusMeta,
+} from '@/lib/channels';
+import { fmtNum } from '@/lib/format';
 
 // ============================================================================
 //  DetailModal - Framer Motion animated detail/analytics modal
-//  Supports Light & Dark mode themes with high contrast typography
 // ============================================================================
 
 interface DetailModalProps {
   isOpen: boolean;
   type: ModalType;
   onClose: () => void;
-  powerStats: TelemetryStats;
-  currentValues: {
-    totalEnergy: number;
-    battVoltage: number;
-    liveCurrent: number;
-    battPercent: number;
-    liveTemp: number;
-    liveHum: number;
-  };
+  stats: ChannelStatsMap;
+  latest: TelemetryRow | null;
   historyCount: number;
 }
 
@@ -30,11 +32,10 @@ export default function DetailModal({
   isOpen,
   type,
   onClose,
-  powerStats,
-  currentValues,
+  stats,
+  latest,
   historyCount,
 }: DetailModalProps) {
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -49,54 +50,98 @@ export default function DetailModal({
     };
   }, [isOpen, onClose]);
 
+  const batV = latest?.bat_voltage_v ?? null;
+  const isOvervolt = batV != null && batV > BAT_OVERVOLT_V;
+  const batPct =
+    batV != null
+      ? Math.max(0, Math.min(100, ((batV - BAT_MIN_V) / (BAT_MAX_V - BAT_MIN_V)) * 100))
+      : 0;
+
   const getModalContent = () => {
     switch (type) {
       case 'chart':
-      case 'power':
+      case 'power': {
+        const rows = [
+          {
+            key: 'total',
+            label: 'Total Power',
+            colorClass: 'text-emerald-600 dark:text-emerald-400',
+            dotColor: '#10B981',
+            s: stats.total,
+          },
+          ...CHANNELS.map((c) => ({
+            key: c.key,
+            label: c.label,
+            colorClass: c.textClass,
+            dotColor: c.color,
+            s: stats[c.key],
+          })),
+        ];
+
         return {
           label: 'Energy Flow Statistics',
-          title: 'Harvesting Power Analytics',
+          title: 'Multi-Source Power Analytics',
           body: (
             <>
-              <div className="grid grid-cols-3 gap-4">
-                <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200">
-                  <p className="text-[10px] font-mono uppercase dark:text-gray-400 text-slate-600 font-bold mb-1">
-                    Minimum
-                  </p>
-                  <p className="text-2xl font-bold text-red-600 dark:text-red-400 font-mono">
-                    {powerStats.min.toFixed(2)}
-                    <span className="text-xs dark:text-gray-400 text-slate-600 font-normal"> mW</span>
-                  </p>
-                </div>
-                <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200">
-                  <p className="text-[10px] font-mono uppercase dark:text-gray-400 text-slate-600 font-bold mb-1">
-                    Average
-                  </p>
-                  <p className="text-2xl font-bold text-sky-600 dark:text-sky-400 font-mono">
-                    {powerStats.avg.toFixed(2)}
-                    <span className="text-xs dark:text-gray-400 text-slate-600 font-normal"> mW</span>
-                  </p>
-                </div>
-                <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200">
-                  <p className="text-[10px] font-mono uppercase dark:text-gray-400 text-slate-600 font-bold mb-1">
-                    Maximum
-                  </p>
-                  <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 font-mono">
-                    {powerStats.max.toFixed(2)}
-                    <span className="text-xs dark:text-gray-400 text-slate-600 font-normal"> mW</span>
-                  </p>
-                </div>
+              <div className="space-y-3">
+                {rows.map((r) => (
+                  <div
+                    key={r.key}
+                    className="dark:bg-white/5 bg-slate-100 rounded-xl p-3.5 border dark:border-white/5 border-slate-200"
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full"
+                          style={{ backgroundColor: r.dotColor }}
+                        />
+                        <span className={`text-xs font-mono font-bold uppercase ${r.colorClass}`}>
+                          {r.label}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-500 dark:text-gray-400 tabular-nums">
+                        {r.s.count} samples
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
+                      <div>
+                        <span className="text-[10px] text-slate-500 dark:text-gray-400 block">
+                          MIN
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {r.s.count > 0 ? `${r.s.min.toFixed(2)} mW` : '--'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 dark:text-gray-400 block">
+                          AVG
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {r.s.count > 0 ? `${r.s.avg.toFixed(2)} mW` : '--'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 dark:text-gray-400 block">
+                          MAX
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {r.s.count > 0 ? `${r.s.max.toFixed(2)} mW` : '--'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
               <div className="mt-4 dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200">
                 <p className="text-xs dark:text-gray-300 text-slate-700 leading-relaxed font-normal">
-                  Data represents the last {historyCount} live telemetry polling intervals. The live
-                  candlestick continuously updates from real-time voltage and current readings from
-                  the INA219 sensor.
+                  Computed across the latest {historyCount} telemetry rows from{' '}
+                  <span className="font-mono">public.telemetry</span> (200 ms ESP32 sampling).
                 </p>
               </div>
             </>
           ),
         };
+      }
 
       case 'energy':
         return {
@@ -106,32 +151,38 @@ export default function DetailModal({
             <>
               <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200 mb-4">
                 <p className="text-[10px] font-mono uppercase dark:text-gray-400 text-slate-600 font-bold mb-2">
-                  Current Total
+                  Combined Total
                 </p>
-                <p className="text-4xl font-bold text-emerald-600 dark:text-emerald-400 text-glow font-mono">
-                  {currentValues.totalEnergy.toFixed(2)}{' '}
-                  <span className="text-lg dark:text-gray-400 text-slate-600 font-normal">mWh</span>
+                <p className="text-4xl font-bold text-emerald-600 dark:text-emerald-400 text-glow font-mono tabular-nums">
+                  {fmtNum(latest?.total_energy_mwh, 2)}{' '}
+                  <span className="text-lg dark:text-gray-400 text-slate-600 font-normal">
+                    mWh
+                  </span>
                 </p>
               </div>
-              <div className="space-y-2 text-sm dark:text-gray-300 text-slate-700">
-                <div className="flex justify-between">
-                  <span>Energy Collected Today:</span>
-                  <span className="font-mono dark:text-white text-slate-900 font-bold">
-                    {(currentValues.totalEnergy * 0.1).toFixed(2)} mWh
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Charge Cycles Contributed:</span>
-                  <span className="font-mono dark:text-white text-slate-900 font-bold">
-                    0.0042
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Material Status:</span>
-                  <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
-                    KCl Active
-                  </span>
-                </div>
+              <div className="space-y-2.5 text-sm dark:text-gray-300 text-slate-700">
+                {CHANNELS.map((ch) => {
+                  const reading = getChannel(latest, ch.key);
+                  return (
+                    <div
+                      key={ch.key}
+                      className="flex justify-between items-center py-1.5 border-b border-slate-200 dark:border-white/5 last:border-none"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: ch.color }}
+                        />
+                        <span>
+                          {ch.title} ({ch.addr})
+                        </span>
+                      </span>
+                      <span className="font-mono dark:text-white text-slate-900 font-bold tabular-nums">
+                        {fmtNum(reading.mwh, 2, reading.online)} mWh
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </>
           ),
@@ -140,79 +191,142 @@ export default function DetailModal({
       case 'battery':
         return {
           label: 'Battery Telemetry',
-          title: 'Li-Ion 18650 Status',
+          title: 'Li-Ion 1S (Rel BAT+) Status',
           body: (
             <>
               <div className="grid grid-cols-2 gap-4 mb-4">
                 <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200">
                   <p className="text-[10px] font-mono uppercase dark:text-gray-400 text-slate-600 font-bold mb-1">
-                    Voltage
+                    Rel BAT+ Voltage
                   </p>
-                  <p className="text-xl font-bold dark:text-white text-slate-900 font-mono">
-                    {currentValues.battVoltage.toFixed(2)} V
+                  <p
+                    className={`text-xl font-bold font-mono tabular-nums ${
+                      isOvervolt
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'dark:text-white text-slate-900'
+                    }`}
+                  >
+                    {batV != null ? `${batV.toFixed(2)} V` : '--.-- V'}
                   </p>
                 </div>
                 <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200">
                   <p className="text-[10px] font-mono uppercase dark:text-gray-400 text-slate-600 font-bold mb-1">
-                    Current
+                    Battery State
                   </p>
                   <p className="text-xl font-bold dark:text-white text-slate-900 font-mono">
-                    {currentValues.liveCurrent.toFixed(2)} mA
+                    {batV == null ? 'NO-BAT' : isOvervolt ? 'OVERVOLT!' : 'NOMINAL'}
                   </p>
                 </div>
               </div>
               <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200">
                 <div className="flex justify-between text-sm mb-2">
-                  <span className="dark:text-gray-300 text-slate-700">Charge Level</span>
-                  <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
-                    {currentValues.battPercent.toFixed(0)}%
+                  <span className="dark:text-gray-300 text-slate-700">
+                    Li-Ion 1S Range ({BAT_MIN_V.toFixed(2)}V - {BAT_MAX_V.toFixed(2)}V)
+                  </span>
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      isOvervolt
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {batV != null ? `${batPct.toFixed(0)}%` : '--'}
                   </span>
                 </div>
                 <div className="w-full h-3 dark:bg-gray-800 bg-slate-200 rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-r from-emerald-500 to-emerald-300 progress-bar"
-                    style={{ width: `${currentValues.battPercent}%` }}
+                    className={`h-full progress-bar ${
+                      isOvervolt
+                        ? 'bg-red-500'
+                        : 'bg-gradient-to-r from-amber-500 to-emerald-400'
+                    }`}
+                    style={{ width: `${batPct}%` }}
                   />
                 </div>
                 <p className="text-xs dark:text-gray-400 text-slate-600 mt-3">
-                  Protected by TP4056 module. Overcharge protection active at 4.20V.
+                  Estimated from post-boost load side of INA219 0x41 &amp; 0x44. Overvoltage
+                  warning triggers above {BAT_OVERVOLT_V.toFixed(2)} V.
                 </p>
               </div>
             </>
           ),
         };
 
-      case 'env':
+      case 'sources': {
+        const statusMeta = getStatusMeta(latest?.status);
+        const alerts = latest?.alerts ?? [];
         return {
-          label: 'Environment Data',
-          title: 'Sensor Readings (DHT22)',
+          label: 'Bus & Protection',
+          title: 'I2C Channels & Alerts',
           body: (
             <>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200 text-center">
-                  <p className="text-[10px] font-mono uppercase dark:text-gray-400 text-slate-600 font-bold mb-2">
-                    Temperature
-                  </p>
-                  <p className="text-3xl font-bold text-orange-600 dark:text-orange-400 font-mono">
-                    {currentValues.liveTemp.toFixed(1)}°C
-                  </p>
-                </div>
-                <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200 text-center">
-                  <p className="text-[10px] font-mono uppercase dark:text-gray-400 text-slate-600 font-bold mb-2">
-                    Humidity
-                  </p>
-                  <p className="text-3xl font-bold text-sky-600 dark:text-sky-400 font-mono">
-                    {currentValues.liveHum.toFixed(1)}%
-                  </p>
-                </div>
+              <div className="space-y-2.5 mb-4">
+                {CHANNELS.map((ch) => {
+                  const reading = getChannel(latest, ch.key);
+                  return (
+                    <div
+                      key={ch.key}
+                      className="dark:bg-white/5 bg-slate-100 rounded-xl p-3.5 border dark:border-white/5 border-slate-200 flex items-center justify-between"
+                    >
+                      <div>
+                        <p className="text-sm font-bold text-slate-900 dark:text-white">
+                          {ch.title}{' '}
+                          <span className="font-mono text-xs text-slate-500 dark:text-gray-400">
+                            ({ch.addr})
+                          </span>
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-600 dark:text-gray-400 tabular-nums">
+                          {fmtNum(reading.v, 2, reading.online)} V ·{' '}
+                          {fmtNum(reading.ma, 2, reading.online)} mA ·{' '}
+                          {fmtNum(reading.mw, 2, reading.online)} mW
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold ${
+                          reading.online
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30'
+                            : 'bg-slate-200 dark:bg-white/10 text-slate-600 dark:text-gray-400 border border-slate-300 dark:border-white/10'
+                        }`}
+                      >
+                        {reading.online ? 'ONLINE' : 'OFFLINE'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
-              <p className="text-xs dark:text-gray-300 text-slate-700 mt-4 leading-relaxed font-normal">
-                High humidity levels directly correlate with increased ionic migration in the
-                cellulose matrix, resulting in higher voltage output.
-              </p>
+
+              <div className="dark:bg-white/5 bg-slate-100 rounded-xl p-4 border dark:border-white/5 border-slate-200">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold">
+                    Protection Status
+                  </span>
+                  <span className="text-xs font-mono font-bold text-slate-900 dark:text-white">
+                    {statusMeta.label}
+                  </span>
+                </div>
+                {alerts.length === 0 ? (
+                  <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400 font-mono">
+                    <ShieldCheck size={15} />
+                    <span>No active protection alerts</span>
+                  </div>
+                ) : (
+                  <ul className="space-y-1.5 mt-2">
+                    {alerts.map((alert, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-400 font-mono"
+                      >
+                        <AlertTriangle size={14} className="shrink-0" />
+                        <span>{alert}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </>
           ),
         };
+      }
 
       default:
         return { label: '', title: '', body: null };
@@ -243,7 +357,6 @@ export default function DetailModal({
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Header */}
             <div className="flex justify-between items-start mb-6">
               <div>
                 <p className="text-[10px] font-mono uppercase tracking-widest text-emerald-600 dark:text-emerald-400 mb-1 font-bold">
@@ -262,7 +375,6 @@ export default function DetailModal({
               </button>
             </div>
 
-            {/* Body */}
             <div className="space-y-4">{content.body}</div>
           </motion.div>
         </motion.div>

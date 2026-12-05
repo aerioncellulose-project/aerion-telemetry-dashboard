@@ -5,7 +5,7 @@ import { motion } from 'framer-motion';
 import {
   LayoutDashboard,
   Zap,
-  Droplets,
+  Layers,
   Settings,
   Info,
 } from 'lucide-react';
@@ -19,26 +19,34 @@ import SystemUptime from './SystemUptime';
 interface NavbarProps {
   activePage: NavPage;
   onPageChange: (page: NavPage) => void;
+  uptimeMs: number | null;
+  lastPacketAt: number | null;
+  isStale: boolean;
+  now: number;
 }
 
 const navItems: { id: NavPage; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'energy', label: 'Energy', icon: Zap },
-  { id: 'environment', label: 'Environment', icon: Droplets },
+  { id: 'sources', label: 'Sources', icon: Layers },
   { id: 'settings', label: 'Settings', icon: Settings },
   { id: 'information', label: 'Information', icon: Info },
 ];
 
-export default function Navbar({ activePage, onPageChange }: NavbarProps) {
+export default function Navbar({
+  activePage,
+  onPageChange,
+  uptimeMs,
+  lastPacketAt,
+  isStale,
+  now,
+}: NavbarProps) {
   return (
     <>
-      {/* ============================================
-          DESKTOP TOP BAR (hidden on mobile)
-          ============================================ */}
+      {/* DESKTOP TOP BAR */}
       <header className="fixed top-0 left-0 right-0 z-50 hidden md:block">
         <div className="bg-white/90 dark:bg-[#080808]/90 backdrop-blur-xl border-b border-slate-200/90 dark:border-white/5 transition-colors duration-300 shadow-sm dark:shadow-none">
           <div className="w-full px-6 md:px-8 lg:px-12 h-16 flex items-center justify-between">
-            {/* LEFT: Official Logo + Title */}
             <div
               className="flex items-center gap-3 cursor-pointer select-none"
               onClick={() => onPageChange('dashboard')}
@@ -50,21 +58,20 @@ export default function Navbar({ activePage, onPageChange }: NavbarProps) {
                   width={40}
                   height={40}
                   priority
-                  className="w-10 h-10 object-contain drop-shadow-[0_0_10px_rgba(16,185,129,0.3)] transition-transform hover:scale-105"
+                  className="w-10 h-10 object-contain drop-shadow-[0_0_8px_rgba(16,185,129,0.3)]"
                 />
               </div>
               <div>
-                <h1 className="text-base font-bold tracking-tight gradient-text leading-none">
+                <h1 className="text-lg font-bold tracking-tight gradient-text leading-none">
                   AERION
                 </h1>
-                <p className="text-[9px] font-mono text-slate-600 dark:text-gray-400 uppercase tracking-widest mt-0.5 font-bold">
-                  Live Telemetry
+                <p className="text-[10px] font-mono text-slate-600 dark:text-gray-400 uppercase tracking-widest mt-0.5 font-semibold">
+                  Command Center
                 </p>
               </div>
             </div>
 
-            {/* CENTER: Navigation with sliding pill */}
-            <nav className="flex items-center gap-1 relative">
+            <nav className="flex items-center gap-1">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activePage === item.id;
@@ -74,8 +81,8 @@ export default function Navbar({ activePage, onPageChange }: NavbarProps) {
                     key={item.id}
                     onClick={() => onPageChange(item.id)}
                     className={`
-                      relative px-4 py-2 rounded-xl text-sm font-medium
-                      transition-colors duration-200 z-10 select-none
+                      relative px-4 py-2 rounded-xl text-sm font-medium transition-colors duration-200
+                      flex items-center gap-2 select-none
                       ${
                         isActive
                           ? 'text-emerald-700 dark:text-emerald-400 font-bold'
@@ -83,7 +90,6 @@ export default function Navbar({ activePage, onPageChange }: NavbarProps) {
                       }
                     `}
                   >
-                    {/* Sliding pill background */}
                     {isActive && (
                       <motion.div
                         layoutId="activeNavPill"
@@ -104,21 +110,22 @@ export default function Navbar({ activePage, onPageChange }: NavbarProps) {
               })}
             </nav>
 
-            {/* RIGHT: System Uptime (Anchored Right with Balanced Margin) */}
             <div className="flex items-center justify-end">
-              <SystemUptime />
+              <SystemUptime
+                uptimeMs={uptimeMs}
+                lastPacketAt={lastPacketAt}
+                isStale={isStale}
+                now={now}
+              />
             </div>
           </div>
         </div>
       </header>
 
-      {/* ============================================
-          MOBILE TOP BAR (visible only on mobile)
-          ============================================ */}
+      {/* MOBILE TOP BAR */}
       <header className="fixed top-0 left-0 right-0 z-50 md:hidden">
         <div className="bg-white/95 dark:bg-[#080808]/90 backdrop-blur-xl border-b border-slate-200/90 dark:border-white/5 transition-colors duration-300 shadow-sm dark:shadow-none">
           <div className="px-4 h-14 flex items-center justify-between">
-            {/* Logo + Title */}
             <div
               className="flex items-center gap-2 cursor-pointer select-none"
               onClick={() => onPageChange('dashboard')}
@@ -139,15 +146,18 @@ export default function Navbar({ activePage, onPageChange }: NavbarProps) {
               </div>
             </div>
 
-            {/* Compact System Uptime (Rightmost) */}
-            <SystemUptime compact />
+            <SystemUptime
+              compact
+              uptimeMs={uptimeMs}
+              lastPacketAt={lastPacketAt}
+              isStale={isStale}
+              now={now}
+            />
           </div>
         </div>
       </header>
 
-      {/* ============================================
-          MOBILE BOTTOM NAV (visible only on mobile)
-          ============================================ */}
+      {/* MOBILE BOTTOM NAV */}
       <nav className="fixed bottom-0 left-0 right-0 z-50 md:hidden">
         <div className="bg-white/95 dark:bg-[#080808]/90 backdrop-blur-xl border-t border-slate-200/90 dark:border-white/5 bottom-nav-safe transition-colors duration-300 shadow-lg dark:shadow-none">
           <div className="flex items-center justify-around h-16">

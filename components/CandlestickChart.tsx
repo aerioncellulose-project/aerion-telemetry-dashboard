@@ -14,6 +14,7 @@ interface CandlestickChartProps {
   liveCandle: CandleData | null;
   isShifting: boolean;
   shiftProgress: number;
+  title?: string;
   onClick?: () => void;
 }
 
@@ -27,6 +28,7 @@ export default function CandlestickChart({
   liveCandle,
   isShifting,
   shiftProgress,
+  title = 'Energy Flow Monitor (mW)',
   onClick,
 }: CandlestickChartProps) {
   const svgRef = useRef<SVGSVGElement>(null);
@@ -139,7 +141,7 @@ export default function CandlestickChart({
       <div className="flex justify-between items-center mb-4">
         <div>
           <h3 className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold">
-            Energy Flow Monitor (mW)
+            {title}
           </h3>
           <p className="text-sm text-slate-600 dark:text-gray-300 font-normal mt-1">
             Click to view detailed statistics (Min, Max, Avg)
