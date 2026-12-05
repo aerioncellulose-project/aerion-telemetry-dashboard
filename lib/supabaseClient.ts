@@ -21,6 +21,7 @@ export function getSupabaseClient(): SupabaseClient | null {
     !url ||
     !key ||
     url === 'https://your-project-id.supabase.co' ||
+    url === 'https://your-project.supabase.co' ||
     key === 'your-anon-key-here'
   ) {
     console.warn(

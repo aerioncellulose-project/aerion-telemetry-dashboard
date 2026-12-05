@@ -28,7 +28,13 @@ alter publication supabase_realtime add table public.telemetry;
 -- Index for time-series queries (latest first)
 create index if not exists idx_telemetry_created_at on public.telemetry (created_at desc);
 
--- Row Level Security (public dashboard - no auth required)
+-- Row Level Security (public read + validated device insert)
 alter table public.telemetry enable row level security;
+drop policy if exists "Allow public read" on public.telemetry;
 create policy "Allow public read" on public.telemetry for select using (true);
-create policy "Allow public insert" on public.telemetry for insert with check (true);
+drop policy if exists "Allow public insert" on public.telemetry;
+drop policy if exists "Allow validated device insert" on public.telemetry;
+create policy "Allow validated device insert"
+  on public.telemetry
+  for insert
+  with check (char_length(trim(device_id)) > 0 and uptime_ms >= 0);
