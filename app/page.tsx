@@ -9,8 +9,14 @@ import {
   Sun,
   Moon,
   Check,
+  Flame,
+  Atom,
   ShieldCheck,
   ShieldAlert,
+  AlertTriangle,
+  Radio,
+  Clock,
+  Database,
 } from 'lucide-react';
 import { NavPage, ModalType, ChannelKey } from '@/lib/types';
 import { useAerionData, buildCandles } from '@/hooks/useAerionData';
@@ -24,6 +30,7 @@ import {
   getStatusMeta,
 } from '@/lib/channels';
 import { fmtNum } from '@/lib/format';
+import { SCHEMA_SQL } from '@/lib/schema';
 import BackgroundOrbs from '@/components/BackgroundOrbs';
 import DoodleBackground from '@/components/DoodleBackground';
 import Navbar from '@/components/Navbar';
@@ -34,7 +41,7 @@ import MultiSeriesChart from '@/components/MultiSeriesChart';
 import DetailModal from '@/components/DetailModal';
 
 // ============================================================================
-//  AERION Command Center - Main Dashboard Page (Stage 2: Dashboard & Energy)
+//  AERION Command Center - Main Dashboard Page (3-Source ESP32 Harvesting)
 // ============================================================================
 
 export default function DashboardPage() {
@@ -72,9 +79,11 @@ export default function DashboardPage() {
     latestData,
     history,
     connectionStatus,
+    realtimeState,
     lastPacketAt,
     now,
     isStale,
+    deviceId,
     stats,
     isShifting,
     shiftProgress,
@@ -105,7 +114,7 @@ export default function DashboardPage() {
     },
     information: {
       title: 'System Information',
-      subtitle: 'About AERION and technical documentation',
+      subtitle: 'About AERION 3-source architecture and technical documentation',
     },
   };
 
@@ -207,6 +216,33 @@ export default function DashboardPage() {
     };
   }, [energyChannel, latestData]);
 
+  const sourceIcon = (key: ChannelKey) => {
+    switch (key) {
+      case 'solar':
+        return <Sun size={20} />;
+      case 'tec':
+        return <Flame size={20} />;
+      case 'ion':
+        return <Atom size={20} />;
+    }
+  };
+
+  const toneBadgeClass = (tone: 'emerald' | 'amber' | 'red' | 'slate') => {
+    switch (tone) {
+      case 'emerald':
+        return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30';
+      case 'amber':
+        return 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30';
+      case 'red':
+        return 'bg-red-500/15 text-red-700 dark:text-red-400 border-red-500/30';
+      default:
+        return 'bg-slate-200 dark:bg-white/10 text-slate-700 dark:text-gray-300 border-slate-300 dark:border-white/10';
+    }
+  };
+
+  const secondsSincePacket =
+    lastPacketAt != null ? Math.max(0, Math.floor((now - lastPacketAt) / 1000)) : null;
+
   return (
     <>
       <BackgroundOrbs />
@@ -232,7 +268,9 @@ export default function DashboardPage() {
           </div>
         </header>
 
-        {/* DASHBOARD VIEW */}
+        {/* ============================================
+            DASHBOARD VIEW
+            ============================================ */}
         {activePage === 'dashboard' && (
           <>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -386,7 +424,9 @@ export default function DashboardPage() {
           </>
         )}
 
-        {/* ENERGY VIEW */}
+        {/* ============================================
+            ENERGY VIEW
+            ============================================ */}
         {activePage === 'energy' && (
           <>
             <div className="flex flex-wrap items-center gap-2">
@@ -564,14 +604,193 @@ export default function DashboardPage() {
           </>
         )}
 
-        {/* SOURCES VIEW (Completed in Stage 3) */}
+        {/* ============================================
+            SOURCES VIEW
+            ============================================ */}
         {activePage === 'sources' && (
-          <div className="glass rounded-3xl p-6 text-sm font-mono text-slate-600 dark:text-gray-400">
-            Multi-source diagnostics panel loading...
-          </div>
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {CHANNELS.map((ch) => {
+                const r = getChannel(latestData, ch.key);
+                const totalE = latestData?.total_energy_mwh ?? null;
+                const sharePct =
+                  r.online && r.mwh != null && totalE != null && totalE > 0
+                    ? Math.max(0, Math.min(100, (r.mwh / totalE) * 100))
+                    : null;
+
+                return (
+                  <div key={ch.key} className="glass rounded-3xl p-6 flex flex-col gap-5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div
+                          className="w-11 h-11 rounded-2xl border flex items-center justify-center"
+                          style={{
+                            borderColor: `${ch.color}55`,
+                            backgroundColor: `${ch.color}1A`,
+                            color: ch.color,
+                          }}
+                        >
+                          {sourceIcon(ch.key)}
+                        </div>
+                        <div>
+                          <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                            {ch.title}
+                          </h3>
+                          <p className="text-[11px] font-mono text-slate-600 dark:text-gray-400">
+                            {ch.subtitle}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border shrink-0 ${
+                          r.online
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-slate-200 dark:bg-white/10 border-slate-300 dark:border-white/10 text-slate-600 dark:text-gray-400'
+                        }`}
+                      >
+                        {r.online ? 'ONLINE' : 'OFFLINE'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="bg-white/60 dark:bg-white/5 rounded-2xl p-3 border border-slate-200 dark:border-white/10">
+                        <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 font-bold">
+                          Voltage
+                        </p>
+                        <p className="text-lg font-mono font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                          {fmtNum(r.v, 2, r.online)}{' '}
+                          <span className="text-xs font-normal">V</span>
+                        </p>
+                      </div>
+                      <div className="bg-white/60 dark:bg-white/5 rounded-2xl p-3 border border-slate-200 dark:border-white/10">
+                        <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 font-bold">
+                          Current
+                        </p>
+                        <p className="text-lg font-mono font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                          {fmtNum(r.ma, 2, r.online)}{' '}
+                          <span className="text-xs font-normal">mA</span>
+                        </p>
+                      </div>
+                      <div className="bg-white/60 dark:bg-white/5 rounded-2xl p-3 border border-slate-200 dark:border-white/10">
+                        <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 font-bold">
+                          Power
+                        </p>
+                        <p className="text-lg font-mono font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                          {fmtNum(r.mw, 2, r.online)}{' '}
+                          <span className="text-xs font-normal">mW</span>
+                        </p>
+                      </div>
+                      <div className="bg-white/60 dark:bg-white/5 rounded-2xl p-3 border border-slate-200 dark:border-white/10">
+                        <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 font-bold">
+                          Energy
+                        </p>
+                        <p className="text-lg font-mono font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                          {fmtNum(r.mwh, 2, r.online)}{' '}
+                          <span className="text-xs font-normal">mWh</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between items-center text-xs font-mono mb-1.5">
+                        <span className="text-slate-600 dark:text-gray-400 font-bold uppercase text-[10px] tracking-wider">
+                          Energy Share
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                          {sharePct != null ? `${sharePct.toFixed(1)}%` : '--'}
+                        </span>
+                      </div>
+                      <div className="w-full h-2 bg-slate-200 dark:bg-gray-800/60 rounded-full overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all duration-700"
+                          style={{
+                            width: `${sharePct ?? 0}%`,
+                            backgroundColor: ch.color,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="glass rounded-3xl p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    Power Domain &amp; Protection Diagnostics
+                  </h3>
+                  <p className="text-xs font-mono text-slate-600 dark:text-gray-400 mt-0.5">
+                    Hardware safety thresholds and isolated power rail architecture
+                  </p>
+                </div>
+                <span
+                  className={`px-3 py-1 rounded-full text-xs font-mono font-bold border ${toneBadgeClass(
+                    statusMeta.tone
+                  )}`}
+                >
+                  {statusMeta.label}
+                </span>
+              </div>
+
+              <div className="bg-white/60 dark:bg-white/5 rounded-2xl p-4 border border-slate-200 dark:border-white/10">
+                <p className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold mb-2">
+                  Active Alerts
+                </p>
+                {!latestData || latestData.alerts.length === 0 ? (
+                  <div className="flex items-center gap-2 text-sm font-mono text-emerald-700 dark:text-emerald-400">
+                    <ShieldCheck size={16} />
+                    <span>No active alerts — all monitored rails within safe operating limits</span>
+                  </div>
+                ) : (
+                  <ul className="space-y-2">
+                    {latestData.alerts.map((alert, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-center gap-2 text-xs font-mono text-amber-700 dark:text-amber-400"
+                      >
+                        <AlertTriangle size={15} className="shrink-0" />
+                        <span>{alert}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-white/60 dark:bg-white/5 rounded-2xl p-4 border border-slate-200 dark:border-white/10">
+                  <p className="text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider mb-2">
+                    Charging Domain · Rel BAT+
+                  </p>
+                  <p className="text-xs text-slate-700 dark:text-gray-300 leading-relaxed">
+                    Dedicated to charging the 18650 Li-Ion 1S cell and isolated DC loads. Solar
+                    Panel feeds TP4056 via INA219 (0x40), while TEC Generator and ION Bridge feed
+                    Rel BAT+ through MT3608 boost converters monitored by INA219 0x41 and 0x44.
+                    Protection triggers above 4.22 V (overvoltage) or below -0.8 mA (reverse
+                    current).
+                  </p>
+                </div>
+                <div className="bg-white/60 dark:bg-white/5 rounded-2xl p-4 border border-slate-200 dark:border-white/10">
+                  <p className="text-xs font-mono font-bold text-sky-700 dark:text-sky-400 uppercase tracking-wider mb-2">
+                    Logic Domain · Micro USB 5V
+                  </p>
+                  <p className="text-xs text-slate-700 dark:text-gray-300 leading-relaxed">
+                    ESP32 DevKit V1, all three INA219 sensors, and the SSD1306 OLED are powered
+                    from Micro USB 5V via the onboard 3V3 regulator. ESP32 VIN is completely
+                    isolated from the battery rail while sharing a common Rel GND reference across
+                    all sources and sensors.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </>
         )}
 
-        {/* SETTINGS VIEW */}
+        {/* ============================================
+            SETTINGS VIEW
+            ============================================ */}
         {activePage === 'settings' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="glass rounded-3xl p-6">
@@ -590,11 +809,14 @@ export default function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => toggleTheme('dark')}
-                  className={`relative rounded-2xl p-4 border text-left transition-all duration-300 flex flex-col justify-between ${
-                    theme === 'dark'
-                      ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
-                      : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 hover:border-slate-400'
-                  }`}
+                  className={`
+                    relative rounded-2xl p-4 border text-left transition-all duration-300 flex flex-col justify-between
+                    ${
+                      theme === 'dark'
+                        ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
+                        : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 hover:border-slate-400'
+                    }
+                  `}
                 >
                   <div className="flex items-center justify-between mb-3">
                     <div className="w-9 h-9 rounded-xl bg-slate-900 border border-white/10 flex items-center justify-center text-emerald-400">
@@ -617,11 +839,14 @@ export default function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => toggleTheme('light')}
-                  className={`relative rounded-2xl p-4 border text-left transition-all duration-300 flex flex-col justify-between ${
-                    theme === 'light'
-                      ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
-                      : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 hover:border-slate-400'
-                  }`}
+                  className={`
+                    relative rounded-2xl p-4 border text-left transition-all duration-300 flex flex-col justify-between
+                    ${
+                      theme === 'light'
+                        ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
+                        : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 hover:border-slate-400'
+                    }
+                  `}
                 >
                   <div className="flex items-center justify-between mb-3">
                     <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-500">
@@ -647,25 +872,224 @@ export default function DashboardPage() {
               <h3 className="text-base font-bold text-slate-900 dark:text-white mb-4">
                 Connection Settings
               </h3>
-              <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-3 border border-slate-200 dark:border-white/5 text-sm font-mono">
-                <span
-                  className={
-                    connectionStatus === 'connected'
-                      ? 'text-emerald-700 dark:text-emerald-400 font-bold'
-                      : 'text-red-500 font-bold'
-                  }
-                >
-                  {connectionStatus.toUpperCase()}
-                </span>
+              <div className="space-y-3.5">
+                <div>
+                  <label className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold block mb-1">
+                    Supabase Realtime WebSocket
+                  </label>
+                  <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-2.5 border border-slate-200 dark:border-white/5 text-sm font-mono flex items-center justify-between">
+                    <span className="flex items-center gap-2 text-slate-800 dark:text-gray-200">
+                      <Radio size={14} className="text-emerald-600 dark:text-emerald-400" />
+                      <span>{realtimeState}</span>
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        connectionStatus === 'connected'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : connectionStatus === 'connecting'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {connectionStatus.toUpperCase()}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold block mb-1">
+                      Active Device ID
+                    </label>
+                    <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-2.5 border border-slate-200 dark:border-white/5 text-xs font-mono text-slate-900 dark:text-white font-bold truncate">
+                      {deviceId ?? '--'}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold block mb-1">
+                      Stream Health
+                    </label>
+                    <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-2.5 border border-slate-200 dark:border-white/5 text-xs font-mono font-bold flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          !isStale ? 'bg-emerald-500' : 'bg-amber-500'
+                        }`}
+                      />
+                      <span
+                        className={
+                          !isStale
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }
+                      >
+                        {!isStale ? 'LIVE' : 'STALE'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold block mb-1">
+                    Last Packet Received
+                  </label>
+                  <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-2.5 border border-slate-200 dark:border-white/5 text-xs font-mono text-slate-800 dark:text-gray-300 flex items-center justify-between gap-2 tabular-nums">
+                    <span className="flex items-center gap-2">
+                      <Clock size={14} className="text-slate-500 dark:text-gray-400 shrink-0" />
+                      <span>
+                        {lastPacketAt != null
+                          ? new Date(lastPacketAt).toLocaleString()
+                          : '--'}
+                      </span>
+                    </span>
+                    <span className="text-slate-500 dark:text-gray-400">
+                      {secondsSincePacket != null ? `(${secondsSincePacket}s ago)` : ''}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold block mb-1">
+                      History Buffer
+                    </label>
+                    <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-2.5 border border-slate-200 dark:border-white/5 text-xs font-mono text-slate-900 dark:text-white font-bold tabular-nums">
+                      {history.length} / 100 rows
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-mono uppercase tracking-widest text-slate-600 dark:text-gray-400 font-bold block mb-1">
+                      Target Table
+                    </label>
+                    <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl px-4 py-2.5 border border-slate-200 dark:border-white/5 text-xs font-mono text-slate-800 dark:text-gray-300 flex items-center gap-1.5">
+                      <Database size={13} className="text-emerald-600 dark:text-emerald-400" />
+                      <span>public.telemetry</span>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* INFORMATION VIEW (Completed in Stage 3) */}
+        {/* ============================================
+            INFORMATION VIEW
+            ============================================ */}
         {activePage === 'information' && (
-          <div className="glass rounded-3xl p-6 text-sm font-mono text-slate-600 dark:text-gray-400">
-            System information panel loading...
+          <div className="space-y-6">
+            <div className="glass rounded-3xl p-6">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-3">
+                About AERION
+              </h3>
+              <p className="text-sm text-slate-700 dark:text-gray-300 leading-relaxed mb-5">
+                <span className="text-emerald-700 dark:text-emerald-400 font-bold">AERION</span>{' '}
+                is a hybrid three-source energy harvesting monitoring architecture built on the
+                ESP32 DevKit V1. It aggregates electrical output from Photovoltaic{' '}
+                <span className="font-semibold">Solar</span>, Thermoelectric{' '}
+                <span className="font-semibold">TEC Generator</span>, and Electrochemical{' '}
+                <span className="font-semibold">ION Bridge</span> (ionic-engineered cellulose)
+                stages into a Li-ion 1S storage rail (<span className="font-mono">Rel BAT+</span>)
+                with real-time Supabase WebSocket telemetry.
+              </p>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl p-4 border border-slate-200 dark:border-white/5 text-center">
+                  <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 mb-1 font-bold">
+                    Platform
+                  </p>
+                  <p className="text-sm font-mono text-slate-900 dark:text-white font-bold">
+                    ESP32 DevKit V1
+                  </p>
+                </div>
+                <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl p-4 border border-slate-200 dark:border-white/5 text-center">
+                  <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 mb-1 font-bold">
+                    Sources
+                  </p>
+                  <p className="text-sm font-mono text-slate-900 dark:text-white font-bold">
+                    SOL · TEC · ION
+                  </p>
+                </div>
+                <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl p-4 border border-slate-200 dark:border-white/5 text-center">
+                  <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 mb-1 font-bold">
+                    Active Device
+                  </p>
+                  <p className="text-sm font-mono text-slate-900 dark:text-white font-bold truncate">
+                    {deviceId ?? 'ESP32_MULTISOURCE'}
+                  </p>
+                </div>
+                <div className="bg-slate-100/90 dark:bg-white/5 rounded-xl p-4 border border-slate-200 dark:border-white/5 text-center">
+                  <p className="text-[10px] font-mono uppercase text-slate-600 dark:text-gray-400 mb-1 font-bold">
+                    Protocol
+                  </p>
+                  <p className="text-sm font-mono text-slate-900 dark:text-white font-bold">
+                    Supabase Realtime
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="glass rounded-3xl p-6">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-4">
+                Sensor Configuration
+              </h3>
+              <div className="space-y-3">
+                <div className="flex justify-between items-center py-2 border-b border-slate-200 dark:border-white/5 gap-4">
+                  <span className="text-sm text-slate-700 dark:text-gray-300">
+                    Solar Power Sensor
+                  </span>
+                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium text-right">
+                    INA219 #1 (I2C 0x40 · Pre-TP4056)
+                  </span>
+                </div>
+                <div className="flex justify-between items-center py-2 border-b border-slate-200 dark:border-white/5 gap-4">
+                  <span className="text-sm text-slate-700 dark:text-gray-300">
+                    TEC Power Sensor
+                  </span>
+                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium text-right">
+                    INA219 #2 (I2C 0x41 · Post-MT3608 #1)
+                  </span>
+                </div>
+                <div className="flex justify-between items-center py-2 border-b border-slate-200 dark:border-white/5 gap-4">
+                  <span className="text-sm text-slate-700 dark:text-gray-300">
+                    ION Bridge Power Sensor
+                  </span>
+                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium text-right">
+                    INA219 #3 (I2C 0x44 · Post-MT3608 #2)
+                  </span>
+                </div>
+                <div className="flex justify-between items-center py-2 border-b border-slate-200 dark:border-white/5 gap-4">
+                  <span className="text-sm text-slate-700 dark:text-gray-300">
+                    Local Display &amp; I2C Bus
+                  </span>
+                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium text-right">
+                    OLED 128x64 (I2C 0x3C · SDA GPIO21, SCL GPIO22 @ 100 kHz)
+                  </span>
+                </div>
+                <div className="flex justify-between items-center py-2 border-b border-slate-200 dark:border-white/5 gap-4">
+                  <span className="text-sm text-slate-700 dark:text-gray-300">
+                    Battery Overvoltage / Reverse Warn
+                  </span>
+                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium text-right">
+                    4.22 V / -0.8 mA
+                  </span>
+                </div>
+                <div className="flex justify-between items-center py-2 gap-4">
+                  <span className="text-sm text-slate-700 dark:text-gray-300">
+                    Sampling / Cloud Upload Interval
+                  </span>
+                  <span className="text-sm font-mono text-slate-900 dark:text-white font-medium text-right">
+                    200 ms / 5000 ms
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="glass rounded-3xl p-6">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-4">
+                Supabase Schema Reference
+              </h3>
+              <pre className="bg-[#0f172a] text-emerald-400 rounded-xl p-4 text-xs font-mono overflow-x-auto shadow-md">
+                {SCHEMA_SQL}
+              </pre>
+            </div>
           </div>
         )}
       </main>
