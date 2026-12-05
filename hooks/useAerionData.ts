@@ -1,82 +1,129 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { getSupabaseClient } from '@/lib/supabaseClient';
-import { TelemetryRow, CandleData, TelemetryStats, ConnectionStatus } from '@/lib/types';
+import { STALE_MS } from '@/lib/channels';
+import { normalizeRow } from '@/lib/format';
+import {
+  TelemetryRow,
+  CandleData,
+  TelemetryStats,
+  ConnectionStatus,
+} from '@/lib/types';
 
 // ============================================================================
-//  useAerionData - Live Supabase-Only Telemetry Hook
-//  Strictly listens to real-time events from Supabase.
-//  Zero random data generation, zero fake ticker simulations.
+//  useAerionData - Live Supabase-Only Telemetry Hook (3-Source ESP32 Schema)
 // ============================================================================
 
-interface AerionDataState {
+export interface ChannelStatsMap {
+  total: TelemetryStats;
+  solar: TelemetryStats;
+  tec: TelemetryStats;
+  ion: TelemetryStats;
+}
+
+export interface AerionDataState {
   latestData: TelemetryRow | null;
   history: TelemetryRow[];
-  candles: CandleData[];
-  liveCandle: CandleData | null;
+  connectionStatus: ConnectionStatus;
+  realtimeState: string;
+  lastPacketAt: number | null;
+  now: number;
+  isStale: boolean;
+  deviceId: string | null;
+  stats: ChannelStatsMap;
   isShifting: boolean;
   shiftProgress: number;
-  connectionStatus: ConnectionStatus;
-  powerStats: TelemetryStats;
-  currentValues: {
-    totalEnergy: number;
-    livePower: number;
-    battVoltage: number;
-    liveCurrent: number;
-    liveTemp: number;
-    liveHum: number;
-    battPercent: number;
+}
+
+const EMPTY_STATS: TelemetryStats = {
+  min: 0,
+  max: 0,
+  avg: 0,
+  latest: 0,
+  count: 0,
+};
+
+function computeStats(values: (number | null | undefined)[]): TelemetryStats {
+  const valid = values.filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v)
+  );
+  if (valid.length === 0) {
+    return EMPTY_STATS;
+  }
+  const min = Math.min(...valid);
+  const max = Math.max(...valid);
+  const avg = valid.reduce((acc, v) => acc + v, 0) / valid.length;
+  return {
+    min,
+    max,
+    avg,
+    latest: valid[valid.length - 1],
+    count: valid.length,
   };
 }
 
-function computeStats(values: number[]): TelemetryStats {
+export function buildCandles(values: (number | null)[]): {
+  candles: CandleData[];
+  liveCandle: CandleData | null;
+} {
   if (values.length === 0) {
-    return { min: 0, max: 0, avg: 0, latest: 0, count: 0 };
+    return { candles: [], liveCandle: null };
   }
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const avg = values.reduce((a, b) => a + b, 0) / values.length;
-  return { min, max, avg, latest: values[values.length - 1], count: values.length };
+
+  const sliced = values.slice(-26);
+  let lastValid = 0;
+  const firstValid = sliced.find(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v)
+  );
+  if (firstValid !== undefined) {
+    lastValid = firstValid;
+  }
+
+  const clean = sliced.map((v) => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      lastValid = v;
+      return v;
+    }
+    return lastValid;
+  });
+
+  const allCandles: CandleData[] = clean.map((val, idx) => {
+    const prev = idx > 0 ? clean[idx - 1] : val;
+    return {
+      o: prev,
+      c: val,
+      h: Math.max(prev, val),
+      l: Math.min(prev, val),
+    };
+  });
+
+  if (allCandles.length === 1) {
+    return { candles: [], liveCandle: allCandles[0] };
+  }
+
+  return {
+    candles: allCandles.slice(0, -1),
+    liveCandle: allCandles[allCandles.length - 1],
+  };
 }
 
 export function useAerionData(): AerionDataState {
   const [history, setHistory] = useState<TelemetryRow[]>([]);
   const [latestData, setLatestData] = useState<TelemetryRow | null>(null);
-  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
+  const [connectionStatus, setConnectionStatus] =
+    useState<ConnectionStatus>('connecting');
+  const [realtimeState, setRealtimeState] = useState<string>('IDLE');
+  const [lastPacketAt, setLastPacketAt] = useState<number | null>(null);
+  const [now, setNow] = useState<number>(() => Date.now());
 
-  // Candlestick state
-  const [candles, setCandles] = useState<CandleData[]>([]);
-  const [liveCandle, setLiveCandle] = useState<CandleData | null>(null);
   const [isShifting, setIsShifting] = useState(false);
   const [shiftProgress, setShiftProgress] = useState(0);
 
-  const candlesRef = useRef<CandleData[]>([]);
   const shiftingRef = useRef(false);
   const shiftIndexRef = useRef(0);
   const animFrameRef = useRef<number>(0);
 
-  // Current values for display (starts clean at 0 until live Supabase data arrives)
-  const [currentValues, setCurrentValues] = useState({
-    totalEnergy: 0,
-    livePower: 0,
-    battVoltage: 0,
-    liveCurrent: 0,
-    liveTemp: 0,
-    liveHum: 0,
-    battPercent: 0,
-  });
-
-  // Power stats
-  const [powerStats, setPowerStats] = useState<TelemetryStats>({
-    min: 0,
-    max: 0,
-    avg: 0,
-    latest: 0,
-    count: 0,
-  });
-
-  // Smooth shift animation loop when new candles arrive
   const animateShift = useCallback(() => {
     if (shiftingRef.current) {
       shiftIndexRef.current += 0.05;
@@ -93,182 +140,152 @@ export function useAerionData(): AerionDataState {
     }
   }, []);
 
-  // =============================================
-  // SUPABASE REAL-TIME CONNECTION
-  // =============================================
-  const initSupabase = useCallback(async () => {
+  // 1-second ticker for uptime interpolation & stale detection
+  useEffect(() => {
+    const ticker = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => clearInterval(ticker);
+  }, []);
+
+  // Supabase initial fetch + Realtime WebSocket subscription
+  useEffect(() => {
+    let cancelled = false;
+    let activeChannel: ReturnType<
+      NonNullable<ReturnType<typeof getSupabaseClient>>['channel']
+    > | null = null;
+
     const supabase = getSupabaseClient();
     if (!supabase) {
       setConnectionStatus('disconnected');
+      setRealtimeState('UNCONFIGURED');
       return;
     }
 
-    try {
-      setConnectionStatus('connecting');
+    async function connect() {
+      if (!supabase) return;
+      try {
+        setConnectionStatus('connecting');
 
-      // Fetch last 25 real records from database
-      const { data, error } = await supabase
-        .from('telemetry')
-        .select('*')
-        .order('created_at', { ascending: true })
-        .limit(25);
+        const { data, error } = await supabase
+          .from('telemetry')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(100);
 
-      if (error) {
-        console.error('[AERION] Supabase initial query error:', error);
+        if (cancelled) return;
+
+        if (error) {
+          console.error('[AERION] Supabase initial query error:', error);
+          setConnectionStatus('disconnected');
+          setRealtimeState('QUERY_ERROR');
+          return;
+        }
+
+        if (data && data.length > 0) {
+          const rows = data
+            .map((raw) => normalizeRow(raw as Record<string, unknown>))
+            .reverse();
+          setHistory(rows);
+          const latest = rows[rows.length - 1];
+          setLatestData(latest);
+
+          const parsedTs = Date.parse(latest.created_at);
+          setLastPacketAt(Number.isFinite(parsedTs) ? parsedTs : null);
+        }
+
+        const channel = supabase
+          .channel('telemetry-live-stream')
+          .on(
+            'postgres_changes',
+            {
+              event: 'INSERT',
+              schema: 'public',
+              table: 'telemetry',
+            },
+            (payload) => {
+              if (cancelled || !payload.new) return;
+              const newRow = normalizeRow(
+                payload.new as Record<string, unknown>
+              );
+
+              setHistory((prev) => {
+                if (newRow.id && prev.some((r) => r.id === newRow.id)) {
+                  return prev;
+                }
+                return [...prev, newRow].slice(-100);
+              });
+
+              setLatestData(newRow);
+              setLastPacketAt(Date.now());
+
+              shiftingRef.current = true;
+              shiftIndexRef.current = 0;
+              setIsShifting(true);
+              cancelAnimationFrame(animFrameRef.current);
+              animFrameRef.current = requestAnimationFrame(animateShift);
+            }
+          )
+          .subscribe((status) => {
+            if (cancelled) return;
+            setRealtimeState(status);
+            if (status === 'SUBSCRIBED') {
+              setConnectionStatus('connected');
+            } else if (
+              status === 'CHANNEL_ERROR' ||
+              status === 'TIMED_OUT' ||
+              status === 'CLOSED'
+            ) {
+              setConnectionStatus('disconnected');
+            }
+          });
+
+        activeChannel = channel;
+      } catch (err) {
+        if (cancelled) return;
+        console.error('[AERION] Supabase connection failure:', err);
         setConnectionStatus('disconnected');
-        return;
+        setRealtimeState('ERROR');
       }
-
-      if (data && data.length > 0) {
-        setHistory(data);
-        const latest = data[data.length - 1];
-        setLatestData(latest);
-
-        // Build candles strictly from real power telemetry
-        const powerCandles: CandleData[] = data.map((row, idx) => {
-          const p = typeof row.power === 'number' ? row.power : 0;
-          const prev = idx > 0 && typeof data[idx - 1].power === 'number' ? data[idx - 1].power : p;
-          return {
-            o: prev,
-            c: p,
-            h: Math.max(prev, p),
-            l: Math.min(prev, p),
-          };
-        });
-
-        setCandles(powerCandles);
-        candlesRef.current = powerCandles;
-
-        const latestPower = typeof latest.power === 'number' ? latest.power : 0;
-        const prevPower = data.length > 1 && typeof data[data.length - 2].power === 'number'
-          ? data[data.length - 2].power
-          : latestPower;
-
-        setLiveCandle({
-          o: prevPower,
-          c: latestPower,
-          h: Math.max(prevPower, latestPower),
-          l: Math.min(prevPower, latestPower),
-        });
-
-        // Set real display values
-        const v = typeof latest.voltage === 'number' ? latest.voltage : 0;
-        setCurrentValues({
-          totalEnergy: typeof latest.total_energy === 'number' ? latest.total_energy : 0,
-          livePower: latestPower,
-          battVoltage: v,
-          liveCurrent: typeof latest.current === 'number' ? latest.current : 0,
-          liveTemp: typeof latest.temperature === 'number' ? latest.temperature : 0,
-          liveHum: typeof latest.humidity === 'number' ? latest.humidity : 0,
-          battPercent: v > 0 ? Math.max(0, Math.min(100, ((v - 3.0) / 1.2) * 100)) : 0,
-        });
-
-        const powerValues = data.map((r) => (typeof r.power === 'number' ? r.power : 0));
-        setPowerStats(computeStats(powerValues));
-      }
-
-      // Subscribe to real-time INSERT notifications
-      const channel = supabase
-        .channel('telemetry-live-stream')
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'telemetry',
-          },
-          (payload) => {
-            const newRow = payload.new as TelemetryRow;
-            if (!newRow) return;
-
-            setHistory((prev) => {
-              const updated = [...prev, newRow].slice(-50);
-              const powerValues = updated.map((r) => (typeof r.power === 'number' ? r.power : 0));
-              setPowerStats(computeStats(powerValues));
-              return updated;
-            });
-
-            setLatestData(newRow);
-
-            const v = typeof newRow.voltage === 'number' ? newRow.voltage : 0;
-            const p = typeof newRow.power === 'number' ? newRow.power : 0;
-
-            // Update display values directly from real-time row
-            setCurrentValues({
-              totalEnergy: typeof newRow.total_energy === 'number' ? newRow.total_energy : 0,
-              livePower: p,
-              battVoltage: v,
-              liveCurrent: typeof newRow.current === 'number' ? newRow.current : 0,
-              liveTemp: typeof newRow.temperature === 'number' ? newRow.temperature : 0,
-              liveHum: typeof newRow.humidity === 'number' ? newRow.humidity : 0,
-              battPercent: v > 0 ? Math.max(0, Math.min(100, ((v - 3.0) / 1.2) * 100)) : 0,
-            });
-
-            // Form real candle from the incoming reading
-            const prevCandles = candlesRef.current;
-            const prevClose = prevCandles.length > 0 ? prevCandles[prevCandles.length - 1].c : p;
-            const newCandle: CandleData = {
-              o: prevClose,
-              c: p,
-              h: Math.max(prevClose, p),
-              l: Math.min(prevClose, p),
-            };
-
-            const updatedCandles = [...prevCandles, newCandle];
-            if (updatedCandles.length > 25) updatedCandles.shift();
-            candlesRef.current = updatedCandles;
-            setCandles(updatedCandles);
-            setLiveCandle(newCandle);
-
-            // Trigger smooth shift transition
-            shiftingRef.current = true;
-            shiftIndexRef.current = 0;
-            setIsShifting(true);
-            cancelAnimationFrame(animFrameRef.current);
-            animFrameRef.current = requestAnimationFrame(animateShift);
-          }
-        )
-        .subscribe((status) => {
-          if (status === 'SUBSCRIBED') {
-            setConnectionStatus('connected');
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-            setConnectionStatus('disconnected');
-          }
-        });
-
-      setConnectionStatus('connected');
-
-      return () => {
-        supabase.removeChannel(channel);
-      };
-    } catch (err) {
-      console.error('[AERION] Supabase connection failure:', err);
-      setConnectionStatus('disconnected');
     }
-  }, [animateShift]);
 
-  useEffect(() => {
-    let unsubscribe: (() => void) | undefined;
-
-    initSupabase().then((cleanup) => {
-      if (cleanup) unsubscribe = cleanup;
-    });
+    connect();
 
     return () => {
-      if (unsubscribe) unsubscribe();
+      cancelled = true;
+      if (activeChannel) {
+        supabase.removeChannel(activeChannel);
+      }
       cancelAnimationFrame(animFrameRef.current);
     };
-  }, [initSupabase]);
+  }, [animateShift]);
+
+  const stats = useMemo<ChannelStatsMap>(
+    () => ({
+      total: computeStats(history.map((r) => r.total_power_mw)),
+      solar: computeStats(
+        history.map((r) => (r.solar_online ? r.solar_mw : null))
+      ),
+      tec: computeStats(history.map((r) => (r.tec_online ? r.tec_mw : null))),
+      ion: computeStats(history.map((r) => (r.ion_online ? r.ion_mw : null))),
+    }),
+    [history]
+  );
+
+  const isStale = lastPacketAt == null || now - lastPacketAt > STALE_MS;
+  const deviceId = latestData?.device_id ?? null;
 
   return {
     latestData,
     history,
-    candles,
-    liveCandle,
+    connectionStatus,
+    realtimeState,
+    lastPacketAt,
+    now,
+    isStale,
+    deviceId,
+    stats,
     isShifting,
     shiftProgress,
-    connectionStatus,
-    powerStats,
-    currentValues,
   };
 }
